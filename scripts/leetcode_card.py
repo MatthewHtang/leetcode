@@ -4,9 +4,13 @@ Works with LeetHub-3.0's layout, where each accepted problem gets its own folder
     0001-two-sum/
         0001-two-sum.py
         README.md        <- problem statement; holds the difficulty (Easy/Medium/Hard)
+and the repo's main README.md lists every problem under its topics
+(between the "LeetCode Topics Start" and "LeetCode Topics End" markers).
 
-Problems are grouped by difficulty, one green square per solved problem.
-Same look as the Deep-ML and NeetCode cards (light and dark mode, Departure Mono font).
+Problems are grouped by topic, one square per solved problem, colored by
+difficulty. A problem with several topics appears under each one, but counts once
+in the totals.
+Same look as the Deep-ML card (light and dark mode, Departure Mono font).
 Standard library only. Run from the repo root:  python scripts/leetcode_card.py
 """
 
@@ -18,17 +22,24 @@ ROOT = Path(".")
 OUT = ROOT / "leetcode.svg"
 SKIP = {"scripts", "docs", ".github"}
 TITLE = "Algorithms Practice · LeetCode"
-ORDER = ["Easy", "Medium", "Hard", "Unsorted"]
+UNTAGGED = "Untagged"  # solved problems LeetHub hasn't listed under a topic
 CODE_EXT = {".py", ".js", ".ts", ".java", ".cpp", ".c", ".cs", ".go", ".rs",
             ".kt", ".swift", ".sql", ".rb", ".php", ".scala", ".dart", ".sh"}
-DIFF_RE = re.compile(r"\b(Easy|Medium|Hard)\b")
+LEVELS = {"Easy": "e", "Medium": "m", "Hard": "h", "Unknown": "u"}  # difficulty -> color class
+DIFF_RE = re.compile(r"<h3>\s*(Easy|Medium|Hard)\s*</h3>")
+TOPICS_RE = re.compile(r"<!---LeetCode Topics Start-->(.*?)<!---LeetCode Topics End-->", re.S)
+ROW_RE = re.compile(r"^\|\s*\[([^\]]+)\]\(")
 
 WIDTH = 880
 PAD = 20
+COLS = 3
+COL_GAP = 40
+COL_W = (WIDTH - 2 * PAD - (COLS - 1) * COL_GAP) / COLS
 CELL = 7
 GAP = 2
 STEP = CELL + GAP
-PER_ROW = (WIDTH - 2 * PAD + GAP) // STEP
+CHAR_W = 7  # width of one character at font-size 11
+PER_ROW = int((COL_W + GAP) // STEP)
 FONT = 'font-family="Departure Mono,ui-monospace,monospace"'
 
 # Departure Mono by Helena Zhang, SIL Open Font License 1.1 (basic Latin subset).
@@ -88,59 +99,93 @@ FONT_FACE = (
 
 
 def difficulty(folder):
-    """Read Easy/Medium/Hard from the problem's README (or its parent folder name)."""
+    """Read Easy/Medium/Hard from the problem's README."""
     readme = folder / "README.md"
-    if readme.exists():
-        m = DIFF_RE.search(readme.read_text(encoding="utf-8", errors="ignore"))
-        if m:
-            return m.group(1)
-    if folder.parent.name in ORDER:  # layouts that sort into Easy/ Medium/ Hard/ folders
-        return folder.parent.name
-    return "Unsorted"
+    m = DIFF_RE.search(readme.read_text(encoding="utf-8", errors="ignore")) if readme.exists() else None
+    return m.group(1) if m else "Unknown"
+
+
+def solved_problems():
+    """Map each folder that contains a solution file to its difficulty."""
+    return {
+        folder.name: difficulty(folder)
+        for folder in ROOT.rglob("*")
+        if folder.is_dir()
+        and not any(p.startswith(".") or p in SKIP for p in folder.parts)
+        and any(f.is_file() and f.suffix in CODE_EXT for f in folder.iterdir())
+    }
+
+
+def by_level(levels):
+    """Sort difficulties from easy to hard."""
+    return sorted(levels, key=list(LEVELS).index)
 
 
 def collect():
-    counts = {}
-    for folder in ROOT.rglob("*"):
-        if not folder.is_dir() or any(p.startswith(".") or p in SKIP for p in folder.parts):
+    """Return (difficulty of every solved problem, [(topic, difficulties), ...]), biggest topics first."""
+    solved = solved_problems()
+    readme = ROOT / "README.md"
+    text = readme.read_text(encoding="utf-8", errors="ignore") if readme.exists() else ""
+    block = TOPICS_RE.search(text)
+    topics, current = {}, None
+    for line in (block.group(1) if block else "").splitlines():
+        if line.startswith("## "):
+            current = line[3:].strip()
+        elif current and (m := ROW_RE.match(line)) and m.group(1) in solved:
+            topics.setdefault(current, set()).add(m.group(1))
+    groups = sorted(topics.items(), key=lambda g: (-len(g[1]), g[0]))
+    untagged = set(solved).difference(*topics.values())
+    if untagged:
+        groups.append((UNTAGGED, untagged))
+    return by_level(solved.values()), [(t, by_level(solved[n] for n in names)) for t, names in groups]
+
+
+def build(solved, groups):
+    total = len(solved)
+    out = [
+        f'<text x="{PAD}" y="42" class="tx" font-size="22" {FONT}>{escape(TITLE)}</text>',
+        f'<text x="{WIDTH - PAD}" y="42" class="tx" font-size="22" text-anchor="end" {FONT}>{total} solved</text>',
+    ]
+    y = 89
+    for start in range(0, len(groups), COLS):
+        line = groups[start:start + COLS]
+        for col, (name, levels) in enumerate(line):
+            x0 = PAD + col * (COL_W + COL_GAP)
+            out.append(f'<text x="{x0:.1f}" y="{y}" class="tx" font-size="11" {FONT}>{escape(name)}</text>')
+            out.append(
+                f'<text x="{x0 + COL_W:.1f}" y="{y}" class="dim" font-size="11" text-anchor="end" {FONT}>'
+                f"{len(levels)}</text>"
+            )
+            for i, level in enumerate(levels):
+                x = x0 + (i % PER_ROW) * STEP
+                ry = y + 10 + (i // PER_ROW) * STEP
+                out.append(f'<rect x="{x:.1f}" y="{ry}" width="{CELL}" height="{CELL}" rx="1.5" class="{LEVELS[level]}"/>')
+        rows = max((len(levels) + PER_ROW - 1) // PER_ROW for _, levels in line)
+        y += 40 + rows * STEP
+
+    note = "A problem can count toward more than one topic" if groups else "No problems synced yet"
+    out.append(f'<text x="{PAD}" y="{y + 6}" class="dim" font-size="11" {FONT}>{note}</text>')
+
+    # Color key, laid out from the right edge: "4 easy  0 medium  0 hard"
+    x = WIDTH - PAD
+    for level, css in reversed(LEVELS.items()):
+        count = solved.count(level)
+        if level == "Unknown" and not count:
             continue
-        if any(f.is_file() and f.suffix in CODE_EXT for f in folder.iterdir()):
-            d = difficulty(folder)
-            counts[d] = counts.get(d, 0) + 1
-    return [(d, counts[d]) for d in ORDER if counts.get(d)]
-
-
-def build(groups):
-    out = [f'<text x="{PAD}" y="34" class="tx" font-size="22" {FONT}>{escape(TITLE)}</text>']
-    y = 70
-    for name, solved in groups:
-        out.append(f'<text x="{PAD}" y="{y}" class="tx" font-size="11" {FONT}>{escape(name)}</text>')
-        out.append(
-            f'<text x="{WIDTH - PAD}" y="{y}" class="dim" font-size="11" text-anchor="end" {FONT}>'
-            f"{solved} solved</text>"
-        )
-        y += 8
-        for i in range(solved):
-            x = PAD + (i % PER_ROW) * STEP
-            ry = y + (i // PER_ROW) * STEP
-            out.append(f'<rect x="{x}" y="{ry}" width="{CELL}" height="{CELL}" rx="1.5" class="e"/>')
-        rows = (solved + PER_ROW - 1) // PER_ROW
-        y += rows * STEP + 22
-
-    total = sum(n for _, n in groups)
-    if not groups:
-        out.append(f'<text x="{PAD}" y="{y}" class="dim" font-size="11" {FONT}>No problems synced yet</text>')
-        y += 22
+        label = f"{count} {level.lower()}"
+        out.append(f'<text x="{x}" y="{y + 6}" class="dim" font-size="11" text-anchor="end" {FONT}>{label}</text>')
+        x -= len(label) * CHAR_W + 14
+        out.append(f'<rect x="{x}" y="{y - 1}" width="{CELL}" height="{CELL}" rx="1.5" class="{css}"/>')
+        x -= 20
+    height = y + 26
     word = "problem" if total == 1 else "problems"
-    out.append(f'<text x="{PAD}" y="{y}" class="dim" font-size="11" {FONT}>{total} {word} solved on LeetCode</text>')
-    height = y + 10
 
     head = f"""<svg xmlns="http://www.w3.org/2000/svg" width="{WIDTH}" height="{height}" viewBox="0 0 {WIDTH} {height}" role="img" aria-label="LeetCode progress: {total} {word} solved">
 <style>
   {FONT_FACE}
-  .bg{{fill:#ffffff}}.tx{{fill:#18181b}}.dim{{fill:#71717a}}.e{{fill:#15a349}}
+  .bg{{fill:#ffffff}}.tx{{fill:#18181b}}.dim{{fill:#71717a}}.e{{fill:#15a349}}.m{{fill:#d08700}}.h{{fill:#dc2626}}.u{{fill:#a1a1aa}}
   @media (prefers-color-scheme:dark){{
-    .bg{{fill:#0b0b0d}}.tx{{fill:#fafafa}}.dim{{fill:#8b8b95}}.e{{fill:#34d27b}}
+    .bg{{fill:#0b0b0d}}.tx{{fill:#fafafa}}.dim{{fill:#8b8b95}}.e{{fill:#34d27b}}.m{{fill:#f5b13d}}.h{{fill:#f76d6d}}.u{{fill:#5c5c66}}
   }}
 </style>
 <rect width="{WIDTH}" height="{height}" class="bg"/>"""
@@ -148,5 +193,5 @@ def build(groups):
 
 
 if __name__ == "__main__":
-    OUT.write_text(build(collect()), encoding="utf-8")
+    OUT.write_text(build(*collect()), encoding="utf-8")
     print(f"Wrote {OUT}")
